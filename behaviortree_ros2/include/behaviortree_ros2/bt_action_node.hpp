@@ -420,7 +420,14 @@ inline NodeStatus RosActionNode<T>::tick()
         };
     //--------------------
     goal_options.result_callback = [this](const WrappedResult& result) {
-      if(goal_handle_->get_goal_id() == result.goal_id)
+      // The executor can deliver the result before tick stores the goal handle.
+      auto handle = goal_handle_;
+      if(!handle && future_goal_handle_.valid() &&
+         future_goal_handle_.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready)
+      {
+        handle = future_goal_handle_.get();
+      }
+      if(handle && handle->get_goal_id() == result.goal_id)
       {
         RCLCPP_DEBUG(logger(), "result_callback");
         result_ = result;
@@ -471,6 +478,7 @@ inline NodeStatus RosActionNode<T>::tick()
       {
         if((now() - time_goal_sent_) > timeout)
         {
+          cancelGoal();
           return CheckStatus(onFailure(SEND_GOAL_TIMEOUT, {}));
         }
         else
@@ -547,6 +555,10 @@ inline void RosActionNode<T>::cancelGoal()
       {
         goal_handle_ = future_goal_handle_.get();
         future_goal_handle_ = {};
+        if(!goal_handle_)
+        {
+          return;
+        }
       }
     }
     else
