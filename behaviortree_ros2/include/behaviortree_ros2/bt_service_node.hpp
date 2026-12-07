@@ -87,7 +87,7 @@ public:
   explicit RosServiceNode(const std::string& instance_name, const BT::NodeConfig& conf,
                           const BT::RosNodeParams& params);
 
-  virtual ~RosServiceNode() = default;
+  virtual ~RosServiceNode() { clearPendingRequest(); }
 
   /**
    * @brief Any subclass of RosServiceNode that has ports must implement a
@@ -195,6 +195,16 @@ protected:
   const std::chrono::milliseconds wait_for_service_timeout_;
 
 private:
+  void clearPendingRequest()
+  {
+    if(pending_request_id_ >= 0)
+    {
+      srv_instance_->service_client->remove_pending_request(pending_request_id_);
+      pending_request_id_ = -1;
+    }
+  }
+
+  int64_t pending_request_id_ = -1;
   std::shared_ptr<ServiceClientInstance> srv_instance_;
   std::shared_future<typename Response::SharedPtr> future_response_;
 
@@ -295,7 +305,7 @@ inline bool RosServiceNode<T>::createClient(const std::string& service_name)
   service_name_ = service_name;
 
   bool found = srv_instance_->service_client->wait_for_service(wait_for_service_timeout_);
-  if(!found)
+  if(!found && wait_for_service_timeout_.count() > 0)
   {
     RCLCPP_ERROR(logger(), "%s: Service with name '%s' is not reachable.", name().c_str(),
                  service_name_.c_str());
@@ -370,7 +380,9 @@ inline NodeStatus RosServiceNode<T>::tick()
       return onFailure(SERVICE_UNREACHABLE);
     }
 
-    future_response_ = srv_instance_->service_client->async_send_request(request).share();
+    auto pending = srv_instance_->service_client->async_send_request(request);
+    pending_request_id_ = pending.request_id;
+    future_response_ = pending.share();
     time_request_sent_ = now();
 
     return NodeStatus::RUNNING;
@@ -394,6 +406,7 @@ inline NodeStatus RosServiceNode<T>::tick()
       {
         if((now() - time_request_sent_) > timeout)
         {
+          clearPendingRequest();
           return CheckStatus(onFailure(SERVICE_TIMEOUT));
         }
         else
@@ -403,6 +416,7 @@ inline NodeStatus RosServiceNode<T>::tick()
       }
       else
       {
+        pending_request_id_ = -1;
         response_received_ = true;
         response_ = future_response_.get();
         future_response_ = {};
@@ -423,6 +437,7 @@ inline NodeStatus RosServiceNode<T>::tick()
 template <class T>
 inline void RosServiceNode<T>::halt()
 {
+  clearPendingRequest();
   if(status() == NodeStatus::RUNNING)
   {
     resetStatus();
